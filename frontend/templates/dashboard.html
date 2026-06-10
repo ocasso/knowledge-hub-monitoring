@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Knowledge Hub - Monitoring</title>
+  <!-- Chart.js voor een eenvoudige grafiek. In productie zou je dit lokaal hosten. -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root { --bg:#0f1419; --card:#1a2129; --text:#e6e6e6; --muted:#8a949e; --accent:#3b82f6; --ok:#22c55e; --warn:#f59e0b; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; justify-content:space-between; align-items:center; padding:16px 24px; background:var(--card); border-bottom:1px solid #2a333d; }
+    header h1 { font-size:18px; font-weight:600; margin:0; }
+    header .user { color:var(--muted); font-size:14px; }
+    header a { color:var(--accent); text-decoration:none; margin-left:16px; font-size:14px; }
+    main { padding:24px; max-width:1100px; margin:0 auto; }
+    .cards { display:grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap:16px; margin-bottom:24px; }
+    .card { background:var(--card); border:1px solid #2a333d; border-radius:10px; padding:18px; }
+    .card .label { color:var(--muted); font-size:13px; }
+    .card .value { font-size:30px; font-weight:600; margin-top:6px; }
+    .section-title { font-size:15px; font-weight:600; margin:24px 0 12px; }
+    table { width:100%; border-collapse:collapse; background:var(--card); border-radius:10px; overflow:hidden; }
+    th, td { text-align:left; padding:10px 14px; border-bottom:1px solid #2a333d; font-size:14px; }
+    th { color:var(--muted); font-weight:500; }
+    .badge { padding:2px 8px; border-radius:12px; font-size:12px; }
+    .badge.running { background:rgba(34,197,94,.15); color:var(--ok); }
+    .badge.exited { background:rgba(245,158,11,.15); color:var(--warn); }
+    canvas { background:var(--card); border:1px solid #2a333d; border-radius:10px; padding:12px; }
+    .muted { color:var(--muted); font-size:13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>The Knowledge Hub &middot; Monitoring</h1>
+    <div>
+      <span class="user">Ingelogd als {{ user }}</span>
+      <a href="/logout">Uitloggen</a>
+    </div>
+  </header>
+  <main>
+    <div class="cards">
+      <div class="card"><div class="label">CPU (host)</div><div class="value" id="cpu">--</div></div>
+      <div class="card"><div class="label">Geheugen (host)</div><div class="value" id="mem">--</div></div>
+      <div class="card"><div class="label">Schijf (host)</div><div class="value" id="disk">--</div></div>
+      <div class="card"><div class="label">Containers</div><div class="value" id="count">--</div></div>
+    </div>
+
+    <div class="section-title">CPU-verloop (host)</div>
+    <canvas id="chart" height="90"></canvas>
+
+    <div class="section-title">Containerplatform</div>
+    <table>
+      <thead><tr><th>Container</th><th>Status</th><th>CPU %</th><th>Geheugen (MB)</th></tr></thead>
+      <tbody id="containers"><tr><td colspan="4" class="muted">Laden...</td></tr></tbody>
+    </table>
+    <p class="muted" id="updated"></p>
+  </main>
+
+  <script>
+    let chart;
+    function initChart() {
+      const ctx = document.getElementById('chart').getContext('2d');
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: { labels: [], datasets: [{ label: 'CPU %', data: [], borderColor: '#3b82f6', tension: 0.3, fill: false }] },
+        options: { plugins: { legend: { labels: { color: '#8a949e' } } },
+          scales: { x: { ticks: { color: '#8a949e' } }, y: { ticks: { color: '#8a949e' }, suggestedMin:0, suggestedMax:100 } } }
+      });
+    }
+    async function refresh() {
+      try {
+        const res = await fetch('/data');
+        if (!res.ok) { document.getElementById('updated').textContent = 'API niet bereikbaar'; return; }
+        const d = await res.json();
+        if (d.host && d.host.cpu_percent != null) {
+          document.getElementById('cpu').textContent = d.host.cpu_percent.toFixed(1) + '%';
+          document.getElementById('mem').textContent = d.host.memory_percent.toFixed(1) + '%';
+          document.getElementById('disk').textContent = d.host.disk_percent.toFixed(1) + '%';
+        }
+        document.getElementById('count').textContent = (d.containers || []).length;
+
+        chart.data.labels = (d.history || []).map(r => new Date(r.ts).toLocaleTimeString());
+        chart.data.datasets[0].data = (d.history || []).map(r => r.cpu_percent);
+        chart.update();
+
+        const tbody = document.getElementById('containers');
+        tbody.innerHTML = '';
+        (d.containers || []).forEach(c => {
+          const cls = c.status === 'running' ? 'running' : 'exited';
+          tbody.innerHTML += `<tr><td>${c.container_name}</td>
+            <td><span class="badge ${cls}">${c.status}</span></td>
+            <td>${(c.cpu_percent||0).toFixed(1)}</td>
+            <td>${(c.memory_mb||0).toFixed(1)}</td></tr>`;
+        });
+        document.getElementById('updated').textContent = 'Laatst bijgewerkt: ' + new Date().toLocaleTimeString();
+      } catch (e) { console.error(e); }
+    }
+    initChart();
+    refresh();
+    setInterval(refresh, 10000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,111 @@
+# =============================================================================
+# docker-compose.yml - The Knowledge Hub monitoring-applicatie (CS3, Task 3)
+#
+# Definieert de multi-container applicatie: vier losse services die samen het
+# monitoring-systeem vormen. Dit dekt REQ-S2P3-003 (losse, schaalbare units).
+#
+# Services:
+#   db        - PostgreSQL, persistente opslag (named volume)
+#   collector - verzamelt host- en container-metrics
+#   api       - serveert metrics als JSON
+#   frontend  - Flask-dashboard met Entra ID-login
+#
+# Start alles met:   docker compose up --build
+# =============================================================================
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      # Named volume -> data overleeft het verwijderen van de container.
+      # Dit is precies waarom 'storage in containerization' belangrijk is:
+      # zonder dit volume ben je je metrics kwijt bij elke herstart.
+      - monitoring-data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  collector:
+    build: ./collector
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      COLLECT_INTERVAL_SECONDS: ${COLLECT_INTERVAL_SECONDS}
+      DATA_MODE: ${DATA_MODE}
+      DEMO_SCENARIO: ${DEMO_SCENARIO}
+    volumes:
+      # Read-only mount van de Docker-socket: de collector mag containerstats
+      # LEZEN, maar niet beheren (least privilege / Zero Trust).
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      API_KEY: ${API_KEY}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      # Alleen de frontend is van buitenaf bereikbaar (poort 8000).
+      # De API en database zitten op het interne 'backend'-netwerk -> niet
+      # rechtstreeks vanaf buiten te benaderen (netwerksegmentatie).
+      - "8000:8000"
+    environment:
+      API_BASE_URL: http://api:5000
+      API_KEY: ${API_KEY}
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID}
+      ENTRA_CLIENT_SECRET: ${ENTRA_CLIENT_SECRET}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID}
+      ENTRA_REDIRECT_URI: ${ENTRA_REDIRECT_URI}
+    depends_on:
+      - api
+    networks:
+      - backend
+      - frontend-net
+
+# Twee netwerken = segmentatie. De database en API praten alleen op het
+# interne backend-netwerk; alleen de frontend zit ook op het externe netwerk.
+networks:
+  backend:
+    driver: bridge
+    # IPv6 inschakelen op dit netwerk dekt deels Task 7 (IPv6) lokaal.
+    enable_ipv6: true
+  frontend-net:
+    driver: bridge
+
+volumes:
+  monitoring-data:
